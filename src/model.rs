@@ -236,7 +236,7 @@ pub(crate) fn forward(
         );
     }
     let mut blocks: Vec<BkCache> = Vec::with_capacity(l.layers);
-    let mut xf = x0.clone();
+    let mut xf = x0;
     for li in 0..l.layers {
         let base = 3 + li * 12;
         let ln1w = l.off(base);
@@ -249,8 +249,8 @@ pub(crate) fn forward(
         let f1bi = l.off(base + 9);
         let f2wi = l.off(base + 10);
         let f2bi = l.off(base + 11);
-        let x_in = xf.clone();
-        let mut n1 = xf.clone();
+        let x_in = xf;
+        let mut n1 = x_in.clone();
         layernorm_fwd(&mut n1, &p[ln1w..ln1w + h], &p[ln1b..ln1b + h], h, 1e-5);
         let mut qkv = vec![0.0f32; m * 3 * h];
         gemm_nt(&n1, &p[qkvwi..qkvwi + 3 * h * h], m, h, 3 * h, &mut qkv, th);
@@ -298,8 +298,8 @@ pub(crate) fn forward(
         }
         let mut po = vec![0.0f32; m * h];
         gemm_nt(&attn, &p[projwi..projwi + h * h], m, h, h, &mut po, th);
-        let mut x_mid = xf.clone();
-        vadd_slice(&mut x_mid, &po);
+        let mut x_mid = po;
+        vadd_slice(&mut x_mid, &x_in);
         let mut n2 = x_mid.clone();
         layernorm_fwd(&mut n2, &p[ln2w..ln2w + h], &p[ln2b..ln2b + h], h, 1e-5);
         let mut f1 = vec![0.0f32; m * ffn];
@@ -667,9 +667,7 @@ pub(crate) fn backward(
             for (c, dl) in dlg3.iter().enumerate() {
                 let hwi = l.off(head_base + c * 2);
                 let hbi = l.off(head_base + c * 2 + 1);
-                let mut gw = vec![0.0f32; 256 * h];
-                gemm_ata(dl, inputs[c], m, 256, h, &mut gw, th);
-                g[hwi..hwi + 256 * h].copy_from_slice(&gw);
+                gemm_ata(dl, inputs[c], m, 256, h, &mut g[hwi..hwi + 256 * h], th);
                 let db = colsum(dl, m, 256);
                 g[hbi..hbi + 256].copy_from_slice(&db);
                 let mut part = vec![0.0f32; m * h];
@@ -694,9 +692,7 @@ pub(crate) fn backward(
         Kind::Token => {
             let hwi = l.off(head_base);
             let hbi = l.off(head_base + 1);
-            let mut gw = vec![0.0f32; l.v * h];
-            gemm_ata(dlg1, &cache.xn, m, l.v, h, &mut gw, th);
-            g[hwi..hwi + l.v * h].copy_from_slice(&gw);
+            gemm_ata(dlg1, &cache.xn, m, l.v, h, &mut g[hwi..hwi + l.v * h], th);
             let db = colsum(dlg1, m, l.v);
             g[hbi..hbi + l.v].copy_from_slice(&db);
             gemm_nn(dlg1, &p[hwi..hwi + l.v * h], m, l.v, h, &mut dxn, th);
@@ -734,20 +730,16 @@ pub(crate) fn backward(
         let f2wi = l.off(base + 10);
         let f2bi = l.off(base + 11);
         let bc = &cache.blocks[li];
-        let df2o = dx.clone();
-        let mut dx_mid = dx.clone();
+        let df2o = &dx;
         // f2
-        let mut gw = vec![0.0f32; h * ffn];
-        gemm_ata(&df2o, &bc.f1, m, h, ffn, &mut gw, th);
-        g[f2wi..f2wi + h * ffn].copy_from_slice(&gw);
-        let db = colsum(&df2o, m, h);
+        gemm_ata(df2o, &bc.f1, m, h, ffn, &mut g[f2wi..f2wi + h * ffn], th);
+        let db = colsum(df2o, m, h);
         g[f2bi..f2bi + h].copy_from_slice(&db);
         let mut dg1 = vec![0.0f32; m * ffn];
-        gemm_nn(&df2o, &p[f2wi..f2wi + h * ffn], m, h, ffn, &mut dg1, th);
+        gemm_nn(df2o, &p[f2wi..f2wi + h * ffn], m, h, ffn, &mut dg1, th);
         gelu_grad(&bc.f1pre, &mut dg1);
-        let mut gw1 = vec![0.0f32; ffn * h];
-        gemm_ata(&dg1, &bc.n2, m, ffn, h, &mut gw1, th);
-        g[f1wi..f1wi + ffn * h].copy_from_slice(&gw1);
+        let mut dx_mid = dx;
+        gemm_ata(&dg1, &bc.n2, m, ffn, h, &mut g[f1wi..f1wi + ffn * h], th);
         let db1 = colsum(&dg1, m, ffn);
         g[f1bi..f1bi + ffn].copy_from_slice(&db1);
         let mut dn2 = vec![0.0f32; m * h];
@@ -767,15 +759,11 @@ pub(crate) fn backward(
         g[ln2wi..ln2wi + h].copy_from_slice(&dln2w);
         g[ln2bi..ln2bi + h].copy_from_slice(&dln2b);
         // out-proj: po = attn · projw (no bias); dpo = dx_mid
-        let mut gwp = vec![0.0f32; h * h];
-        gemm_ata(&dx_mid, &bc.attn, m, h, h, &mut gwp, th);
-        g[projwi..projwi + h * h].copy_from_slice(&gwp);
+        gemm_ata(&dx_mid, &bc.attn, m, h, h, &mut g[projwi..projwi + h * h], th);
         let mut dattn = vec![0.0f32; m * h];
         gemm_nn(&dx_mid, &p[projwi..projwi + h * h], m, h, h, &mut dattn, th);
         let dqkv = attn_bwd(&dattn, &bc.qkv, &bc.probs, b, t, h, heads);
-        let mut gwq = vec![0.0f32; 3 * h * h];
-        gemm_ata(&dqkv, &bc.n1, m, 3 * h, h, &mut gwq, th);
-        g[qkvwi..qkvwi + 3 * h * h].copy_from_slice(&gwq);
+        gemm_ata(&dqkv, &bc.n1, m, 3 * h, h, &mut g[qkvwi..qkvwi + 3 * h * h], th);
         let mut dn1 = vec![0.0f32; m * h];
         gemm_nn(
             &dqkv,
@@ -816,9 +804,7 @@ pub(crate) fn backward(
     let emb_b = l.off(1);
     match l.kind {
         Kind::Rgb => {
-            let mut gw = vec![0.0f32; h * 3];
-            gemm_ata(&dx, x3, m, h, 3, &mut gw, th);
-            g[emb_w..emb_w + h * 3].copy_from_slice(&gw);
+            gemm_ata(&dx, x3, m, h, 3, &mut g[emb_w..emb_w + h * 3], th);
             let db = colsum(&dx, m, h);
             g[emb_b..emb_b + h].copy_from_slice(&db);
         }

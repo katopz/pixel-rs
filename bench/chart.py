@@ -18,8 +18,13 @@ ARMS = [  # (csv arm, label, is_rust)
     ("rust_accelerate", "pixel-rs + Accelerate GEMM", True),
 ]
 THEMES = {
-    "light": dict(bg="#ffffff", ink="#191919", ink2="#666666", grid="#e6e6e6", rust="#257de0", torch="#f47230"),
-    "dark": dict(bg="#191919", ink="#efefef", ink2="#9c9c9c", grid="#333333", rust="#338ced", torch="#e76624"),
+    # Python blue (#3776AB) for PyTorch, Rust dark blue (#1E2650) for pixel-rs. The navy is
+    # ~1.2:1 on the dark surface, so dark mode outlines it instead of lightening it (a
+    # lighter navy collides with Python blue).
+    "light": dict(bg="#ffffff", ink="#191919", ink2="#666666", grid="#e6e6e6",
+                  rust="#1E2650", rust_edge=None, torch="#3776AB"),
+    "dark": dict(bg="#191919", ink="#efefef", ink2="#9c9c9c", grid="#333333",
+                 rust="#1E2650", rust_edge="#8C96D2", torch="#3776AB"),
 }
 
 
@@ -37,11 +42,12 @@ def medians(path):
     return out
 
 
-def bar(x, y, w, h, fill, r=4):
+def bar(x, y, w, h, fill, r=4, edge=None):
     # square at the baseline (left), 4px rounded data end (right)
     r = min(r, w / 2, h / 2)
     return (f'<path d="M{x:.1f},{y:.1f} H{x + w - r:.1f} Q{x + w:.1f},{y:.1f} {x + w:.1f},{y + r:.1f} '
-            f'V{y + h - r:.1f} Q{x + w:.1f},{y + h:.1f} {x + w - r:.1f},{y + h:.1f} H{x:.1f} Z" fill="{fill}"/>')
+            f'V{y + h - r:.1f} Q{x + w:.1f},{y + h:.1f} {x + w - r:.1f},{y + h:.1f} H{x:.1f} Z" fill="{fill}"'
+            + (f' stroke="{edge}" stroke-width="1.5"' if edge else "") + "/>")
 
 
 def render(m, theme, subtitle):
@@ -74,7 +80,8 @@ def render(m, theme, subtitle):
             if pi == 0:
                 o.append(f'<text x="{x0 - 12}" y="{y + bar_h / 2 + 4.5}" font-size="12.5" fill="{t["ink"]}" text-anchor="end">{escape(label)}</text>')
             o.append(f'<g><title>{escape(label)}: {v:.2f} s median ({note}, n={m[arm][2]})</title>'
-                     + bar(x0, y, w, bar_h, t["rust"] if rust else t["torch"]) + "</g>")
+                     + bar(x0, y, w, bar_h, t["rust"] if rust else t["torch"],
+                           edge=t["rust_edge"] if rust else None) + "</g>")
             val = f"{v:.1f}s"
             o.append(f'<text x="{x0 + w + 6:.1f}" y="{y + bar_h / 2 + 4.5}" font-size="12" fill="{t["ink"]}">{val}</text>')
             if arm != "pytorch":

@@ -130,6 +130,7 @@ python3 bench/chart.py bench/results.csv bench "<your machine>"   # re-render th
 Requires Rust 1.88+ (edition 2024).
 - **aarch64:** uses the NEON kernels.
 - **Other targets (x86_64 etc.):** portable fallbacks written so LLVM auto-vectorizes them (contiguous axpy inner loops). There are no hand-written AVX kernels; build with `RUSTFLAGS="-C target-cpu=native"` to get AVX2/AVX-512 codegen. The weight-gradient GEMM fallback switched from a strided dot to axpy order: bit-identical output and 8.7–13.5× faster on the training shapes (microbench).
+  - **x86 check (SSE2 baseline):** the axpy fallback is output-identical to the previous commit on x86_64 — all 9 final rows (bpb / correct) and all 117 training history lines byte-equal — and total wall is unchanged (old 16.91 s vs new 16.87 s median across interleaved rounds, ratio 0.998).
 - **Accelerate arm:** macOS only.
 
 ## License

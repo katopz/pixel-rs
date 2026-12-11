@@ -18,13 +18,11 @@ ARMS = [  # (csv arm, label, is_rust)
     ("rust_accelerate", "pixel-rs + Accelerate GEMM", True),
 ]
 THEMES = {
-    # Python blue (#3776AB) for PyTorch, Rust dark blue (#1E2650) for pixel-rs. The navy is
-    # ~1.2:1 on the dark surface, so dark mode outlines it instead of lightening it (a
-    # lighter navy collides with Python blue).
+    # Python blue (#3776AB) for PyTorch, Rust orange (#F74C00) for pixel-rs.
     "light": dict(bg="#ffffff", ink="#191919", ink2="#666666", grid="#e6e6e6",
-                  rust="#1E2650", rust_edge=None, torch="#3776AB"),
+                  rust="#F74C00", rust_edge=None, torch="#3776AB"),
     "dark": dict(bg="#191919", ink="#efefef", ink2="#9c9c9c", grid="#333333",
-                 rust="#1E2650", rust_edge="#8C96D2", torch="#3776AB"),
+                 rust="#F74C00", rust_edge=None, torch="#3776AB"),
 }
 
 
@@ -96,6 +94,6 @@ if __name__ == "__main__":
     src, outdir, subtitle = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
     m = medians(src)
     for theme in THEMES:
-        (outdir / f"speed-{theme}.svg").write_text(render(m, theme, subtitle), encoding="utf-8")
+        (outdir / f"chart-{theme}.svg").write_text(render(m, theme, subtitle), encoding="utf-8")
     for arm, _, _ in [a for a in ARMS if a[0] in m]:
         print(f"{arm:22s} wall {m[arm][0]:6.2f}  cpu {m[arm][1]:6.2f}  n={m[arm][2]}")

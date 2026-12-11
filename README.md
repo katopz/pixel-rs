@@ -64,8 +64,8 @@ Ultra.
 ### Speed
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="bench/speed-dark.svg">
-  <img alt="Median wall-clock and CPU seconds for PyTorch and three pixel-rs arms on an Apple M5 Ultra" src="bench/speed-light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="bench/chart-dark.svg">
+  <img alt="Median wall-clock and CPU seconds for PyTorch and three pixel-rs arms on an Apple M5 Ultra" src="bench/chart-light.svg">
 </picture>
 
 | arm | wall (median) | CPU user+sys (median) | wall vs PyTorch | CPU vs PyTorch |

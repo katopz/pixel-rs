@@ -1,0 +1,15 @@
+[package]
+name = "pixel-rs"
+version = "0.2.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-dependency Rust port of Summer110622/Pixel's RGB / byte / BPE training comparison"
+repository = "https://github.com/katopz/pixel-rs"
+rust-version = "1.88"
+publish = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"

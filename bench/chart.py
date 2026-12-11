@@ -96,6 +96,6 @@ if __name__ == "__main__":
     src, outdir, subtitle = sys.argv[1], Path(sys.argv[2]), sys.argv[3]
     m = medians(src)
     for theme in THEMES:
-        (outdir / f"bench-{theme}.svg").write_text(render(m, theme, subtitle), encoding="utf-8")
+        (outdir / f"speed-{theme}.svg").write_text(render(m, theme, subtitle), encoding="utf-8")
     for arm, _, _ in [a for a in ARMS if a[0] in m]:
         print(f"{arm:22s} wall {m[arm][0]:6.2f}  cpu {m[arm][1]:6.2f}  n={m[arm][2]}")

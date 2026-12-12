@@ -759,11 +759,27 @@ pub(crate) fn backward(
         g[ln2wi..ln2wi + h].copy_from_slice(&dln2w);
         g[ln2bi..ln2bi + h].copy_from_slice(&dln2b);
         // out-proj: po = attn · projw (no bias); dpo = dx_mid
-        gemm_ata(&dx_mid, &bc.attn, m, h, h, &mut g[projwi..projwi + h * h], th);
+        gemm_ata(
+            &dx_mid,
+            &bc.attn,
+            m,
+            h,
+            h,
+            &mut g[projwi..projwi + h * h],
+            th,
+        );
         let mut dattn = vec![0.0f32; m * h];
         gemm_nn(&dx_mid, &p[projwi..projwi + h * h], m, h, h, &mut dattn, th);
         let dqkv = attn_bwd(&dattn, &bc.qkv, &bc.probs, b, t, h, heads);
-        gemm_ata(&dqkv, &bc.n1, m, 3 * h, h, &mut g[qkvwi..qkvwi + 3 * h * h], th);
+        gemm_ata(
+            &dqkv,
+            &bc.n1,
+            m,
+            3 * h,
+            h,
+            &mut g[qkvwi..qkvwi + 3 * h * h],
+            th,
+        );
         let mut dn1 = vec![0.0f32; m * h];
         gemm_nn(
             &dqkv,

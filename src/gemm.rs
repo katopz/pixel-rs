@@ -188,9 +188,8 @@ pub(crate) fn nt_block(
 
 pub fn gemm_nt(a: &[f32], w: &[f32], m: usize, k: usize, n: usize, c: &mut [f32], threads: usize) {
     assert_eq!(c.len(), m * n);
-    #[cfg(target_os = "macos")]
-    if sysblas::on() {
-        return sysblas::sgemm(false, true, m, n, k, &a[..m * k], k, w, k, c);
+    if ext::sgemm(false, true, m, n, k, &a[..m * k], k, w, k, c) {
+        return;
     }
     let ranges = par_ranges(m, threads);
     if ranges.len() == 1 {
@@ -205,6 +204,73 @@ pub fn gemm_nt(a: &[f32], w: &[f32], m: usize, k: usize, n: usize, c: &mut [f32]
                 s.spawn(move || nt_block(a, w, *lo, *hi, k, n, part));
             }
         });
+    }
+}
+
+// ───────── optional external GEMM arms (PIXEL_GEMM=accelerate|metal) ─────────
+// One hook for every GEMM entry point. `native` (unset) = the hand-written
+// kernels. Device arms (Metal) pay a fixed dispatch round-trip per call, so
+// GEMMs under DEVICE_MIN_MACS — the per-(batch, head) attention tiles — stay
+// native there; Accelerate is an in-process call and takes every GEMM.
+pub(crate) mod ext {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub(crate) enum Arm {
+        Native,
+        Accelerate,
+        Metal,
+    }
+    /// Device-arm floor: the dense layer GEMMs (m = B·T rows, 2-17 M MACs)
+    /// clear it; the per-(batch, head) attention tiles (~8 K MACs) do not.
+    #[cfg_attr(
+        not(feature = "metal"),
+        expect(dead_code, reason = "read only by the device arms")
+    )]
+    pub(crate) const DEVICE_MIN_MACS: usize = 1 << 20;
+    pub(crate) fn arm() -> Arm {
+        static ARM: std::sync::OnceLock<Arm> = std::sync::OnceLock::new();
+        *ARM.get_or_init(|| match std::env::var("PIXEL_GEMM").as_deref() {
+            Err(_) | Ok("" | "native") => Arm::Native,
+            Ok("accelerate") if cfg!(target_os = "macos") => Arm::Accelerate,
+            Ok("metal") if cfg!(feature = "metal") => Arm::Metal,
+            Ok(v) => panic!(
+                "PIXEL_GEMM={v}: unknown or not built (accelerate = macOS; metal = macOS + --features metal)"
+            ),
+        })
+    }
+    /// Runs C = op(A)·op(B) on the selected external arm; false = caller
+    /// runs the native kernel.
+    #[expect(clippy::too_many_arguments, reason = "mirrors the sgemm call shape")]
+    #[cfg_attr(
+        not(target_os = "macos"),
+        expect(unused_variables, reason = "no external arm exists off macOS")
+    )]
+    #[inline]
+    pub(crate) fn sgemm(
+        ta: bool,
+        tb: bool,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: &[f32],
+        lda: usize,
+        b: &[f32],
+        ldb: usize,
+        c: &mut [f32],
+    ) -> bool {
+        match arm() {
+            Arm::Native => false,
+            #[cfg(target_os = "macos")]
+            Arm::Accelerate => {
+                super::sysblas::sgemm(ta, tb, m, n, k, a, lda, b, ldb, c);
+                true
+            }
+            #[cfg(feature = "metal")]
+            Arm::Metal if m * n * k >= DEVICE_MIN_MACS => {
+                crate::metal::sgemm(ta, tb, m, n, k, a, lda, b, ldb, c);
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -237,10 +303,6 @@ pub(crate) mod sysblas {
     const ROW: i32 = 101;
     const NO: i32 = 111;
     const TR: i32 = 112;
-    pub fn on() -> bool {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var("PIXEL_GEMM").is_ok_and(|v| v == "accelerate"))
-    }
     /// C[m,n] = op(A)·op(B), row-major, overwriting C.
     #[expect(
         clippy::too_many_arguments,
@@ -546,9 +608,8 @@ pub(crate) fn nn_block(
 /// C[M,N] = A[M,K] · B[K,N]; c is ZEROED by this call.
 pub fn gemm_nn(a: &[f32], b: &[f32], m: usize, k: usize, n: usize, c: &mut [f32], threads: usize) {
     assert_eq!(c.len(), m * n);
-    #[cfg(target_os = "macos")]
-    if sysblas::on() {
-        return sysblas::sgemm(false, false, m, n, k, &a[..m * k], k, b, n, c);
+    if ext::sgemm(false, false, m, n, k, &a[..m * k], k, b, n, c) {
+        return;
     }
     let ranges = par_ranges(m, threads);
     if ranges.len() == 1 {
@@ -577,9 +638,8 @@ pub fn gemm_ata(
     threads: usize,
 ) {
     assert_eq!(c.len(), n * k);
-    #[cfg(target_os = "macos")]
-    if sysblas::on() {
-        return sysblas::sgemm(true, false, n, k, m, &dy[..m * n], n, &x[..m * k], k, c);
+    if ext::sgemm(true, false, n, k, m, &dy[..m * n], n, &x[..m * k], k, c) {
+        return;
     }
     let ranges = par_ranges(m, threads);
     if ranges.len() == 1 {

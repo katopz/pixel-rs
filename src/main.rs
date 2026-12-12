@@ -11,6 +11,7 @@
 //!       cargo run --release -- Byte 7                  one mode
 //!       cargo run --release -- --gradcheck | --gradcheck-full | --gradcheck-pos | --selftest
 //! Env:  PIXEL_GEMM=accelerate   macOS: route GEMMs through Accelerate's cblas_sgemm
+//!       PIXEL_GEMM=metal        macOS + `--features metal`: dense GEMMs (>= 2^20 MACs) via MPS
 //!       PIXEL_EVAL=full         upstream-shaped greedy eval (one full re-forward per token)
 //!       PIXEL_PHASES=1          print the fwd/ce/bwd/adamw CPU-time split
 use std::env;
@@ -22,6 +23,8 @@ mod data;
 mod eval;
 mod gemm;
 mod kernels;
+#[cfg(feature = "metal")]
+mod metal;
 mod model;
 
 use check::*;

@@ -8,6 +8,11 @@ repository = "https://github.com/katopz/pixel-rs"
 rust-version = "1.88"
 publish = false
 
+[features]
+# PIXEL_GEMM=metal arm (macOS): MPS GEMMs via a small ObjC shim built by
+# build.rs with xcrun clang. Off by default: the crate stays zero-dependency.
+metal = []
+
 [profile.release]
 opt-level = 3
 lto = "fat"

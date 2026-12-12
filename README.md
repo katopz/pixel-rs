@@ -34,7 +34,8 @@ backward, and AdamW.
 - **Threads:** `std::thread::scope` batch sharding.
 - **Eval:** a KV-cached incremental greedy decoder.
 - **Optional:** on macOS, `PIXEL_GEMM=accelerate` routes the GEMMs through the system's
-  Accelerate framework (`cblas_sgemm`).
+  Accelerate framework (`cblas_sgemm`); `--features metal` + `PIXEL_GEMM=metal` routes the large
+  GEMMs to the GPU through Metal Performance Shaders.
 
 ## Results
 
@@ -99,6 +100,38 @@ How it was measured:
 - An earlier measurement on a busier M3 Max showed NEON pixel-rs about 1.5× ahead on wall-clock.
   On a quiet machine that lead disappears, which is why the table above is the one that counts.
 
+### Device arms (GPU and Neural Engine), for the record
+
+Can the GPU or the Apple Neural Engine (ANE) speed up a model this small? No. Each arm hands only
+the large GEMMs (≥ 2²⁰ multiply-adds) to the device; the many small attention GEMMs stay on the
+CPU, because a device round-trip costs more than they do.
+
+| arm | wall (median, 9 runs) | CPU user | vs NEON | quality |
+|---|---|---|---|---|
+| NEON (default) | 13.77 s | 26.4 s | 1.00× | — |
+| `PIXEL_GEMM=accelerate` | 6.31 s | 11.5 s | **2.18× faster** | Byte/BPE identical to NEON |
+| `PIXEL_GEMM=metal` (MPS, `--features metal`) | 26.91 s | 18.5 s | 1.95× slower | byte-identical to NEON (all output) |
+| ANE (fp16, private bridge, not in this repo) | 115.73 s | 91.5 s | 8.40× slower | in the seed band (below) |
+
+- **Metal** (`cargo run --release --features metal` + `PIXEL_GEMM=metal`): `MPSMatrixMultiplication`
+  through a small Objective-C shim built only when the feature is on, so the default build stays
+  zero-dependency. It uses less CPU than NEON but loses on wall-clock: a commit-and-wait per GEMM
+  costs more than the math at these shapes. The upside is that its numbers match the CPU to every printed digit.
+- **ANE:** measured with a private-API bridge from the author's internal tooling. That code cannot be
+  redistributed, so the arm is not part of this repo; only the numbers are. Weights travel as
+  runtime inputs, so training never recompiles. To make it train, dimensions are zero-padded to 32,
+  and each operand gets a power-of-two scale before the fp16 cast. Without the scaling, fp16
+  underflow diverged training. Final bpb / correct, seeds 7 / 17 / 27:
+  - RGB 0.341 / 51, 0.379 / 28, 0.340 / 22
+  - Byte 0.2220, 0.2215, 0.2257 (64 each)
+  - BPE 0.2103, 0.2123, 0.2118 (64 each)
+
+  Per-call fp16 pack/unpack plus a 1–3 ms dispatch is why it is slow.
+
+Measured on the same M5 Ultra through the exclusive queue: 3 interleaved rounds, `THREADS=2`,
+`VECLIB_MAXIMUM_THREADS=1`. Every arm's rounds 2 and 3 reproduce round 1's quality rows exactly.
+Wall spread is at most 1.1% per arm.
+
 ## Verification
 
 ```sh
@@ -131,7 +164,7 @@ Requires Rust 1.88+ (edition 2024).
 - **aarch64:** uses the NEON kernels.
 - **Other targets (x86_64 etc.):** portable fallbacks written so LLVM auto-vectorizes them (contiguous axpy inner loops). There are no hand-written AVX kernels; build with `RUSTFLAGS="-C target-cpu=native"` to get AVX2/AVX-512 codegen. The weight-gradient GEMM fallback switched from a strided dot to axpy order: bit-identical output and 8.7–13.5× faster on the training shapes (microbench).
   - **x86 check (SSE2 baseline):** the axpy fallback is output-identical to the previous commit on x86_64 — all 9 final rows (bpb / correct) and all 117 training history lines byte-equal — and total wall is unchanged (old 16.91 s vs new 16.87 s median across interleaved rounds, ratio 0.998).
-- **Accelerate arm:** macOS only.
+- **Accelerate and Metal arms:** macOS only (Metal also needs Xcode command-line tools for `xcrun clang`).
 
 ## License
 

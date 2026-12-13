@@ -12,6 +12,11 @@ R, G and B channels of one pixel.
 > (MIT). Ported from upstream commit
 > [`9c9b829`](https://github.com/Summer110622/Pixel/tree/9c9b829eb6038a87214d5cbe49c6b611c8af6744),
 > which includes the chain-rule conditional RGB head from their PR #4.
+>
+> **Reference port — frozen at [`6a8ae41`](https://github.com/katopz/pixel-rs/tree/6a8ae41000f36fef6858e9b502e33defe7b3c9e2)
+> (2026-12-13).** The maintained engine lives elsewhere (the byte-patch engine extraction,
+> riir-ai Proposal 067 Part C). Measurement-only work (bench scripts, results, charts) may still
+> land; model code and training semantics are frozen.
 
 ## What it does
 

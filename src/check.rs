@@ -34,7 +34,7 @@ pub(crate) fn gradcheck_pos(th: usize) {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(4);
-    let l = Layout::full(Kind::Rgb, 0, 5, 4, 1, heads);
+    let l = Layout::full(Kind::Rgb, 0, 5, 4, 1, heads, Layout::stem_enabled());
     // rows: the canonical 12-byte row (ASCII chars chosen to be valid
     // targets); the forward reads the first t = gt pixels of it
     let mut rng = Rng::new(43);
@@ -129,7 +129,7 @@ pub(crate) fn gradcheck_full(kind: Kind, th: usize) {
 pub(crate) fn gradcheck_full_l(kind: Kind, th: usize, layers: usize) {
     // enumerate ALL coords of a small model, grouped by tensor
     let (ffn, pmax) = (5usize, 4usize);
-    let l = Layout::with_layers(kind, 0, ffn, pmax, layers);
+    let l = Layout::with_layers(kind, 0, ffn, pmax, layers, Layout::stem_enabled());
     let mut rng = Rng::new(43);
     let p = init_params(&l, &mut rng);
     let row: Vec<u8> = vec![116, 104, 101, 32, 98, 108, 117, 101, 32, 119, 111, 108];
@@ -219,7 +219,7 @@ pub(crate) fn gradcheck(th: usize) {
     let mut ok = true;
     // token toy
     {
-        let l = Layout::new(Kind::Token, 13, 5, 6);
+        let l = Layout::new(Kind::Token, 13, 5, 6, false);
         let mut rng = Rng::new(42);
         let p = init_params(&l, &mut rng);
         let ids: Vec<u32> = vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
@@ -258,7 +258,7 @@ pub(crate) fn gradcheck(th: usize) {
     }
     // rgb toy
     {
-        let l = Layout::new(Kind::Rgb, 0, 5, 4);
+        let l = Layout::new(Kind::Rgb, 0, 5, 4, Layout::stem_enabled());
         let mut rng = Rng::new(43);
         let p = init_params(&l, &mut rng);
         let mut row = Vec::with_capacity(12);

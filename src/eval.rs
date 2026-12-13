@@ -87,6 +87,7 @@ pub(crate) fn forward_eval(
             bh: Vec::new(),
             rsel: Vec::new(),
             gsel: Vec::new(),
+            cx3: Vec::new(),
         },
     }
 }

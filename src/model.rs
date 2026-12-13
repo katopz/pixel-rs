@@ -17,16 +17,30 @@ pub(crate) struct Layout {
     pub(crate) h: usize,
     pub(crate) heads: usize,
     pub(crate) layers: usize,
+    /// RGB only: the k=4 per-channel causal depthwise stem over the packed
+    /// byte stream sits before the 3×h embedding (issue 1329 row 3; env
+    /// `PIXEL_STEM=dw4`). Off-by-layout: Token layouts never carry it.
+    pub(crate) stem: bool,
     pub(crate) offs: Vec<(usize, usize)>, // (start, len) in canonical order
     pub(crate) total: usize,
 }
 
+/// Stem depth: taps per channel of the causal depthwise conv.
+pub(crate) const STEM_K: usize = 4;
+
 impl Layout {
-    pub(crate) fn new(kind: Kind, v: usize, ffn: usize, p: usize) -> Layout {
-        Layout::with_layers(kind, v, ffn, p, 2)
+    pub(crate) fn new(kind: Kind, v: usize, ffn: usize, p: usize, stem: bool) -> Layout {
+        Layout::with_layers(kind, v, ffn, p, 2, stem)
     }
-    pub(crate) fn with_layers(kind: Kind, v: usize, ffn: usize, p: usize, layers: usize) -> Layout {
-        Layout::full(kind, v, ffn, p, layers, 4)
+    pub(crate) fn with_layers(
+        kind: Kind,
+        v: usize,
+        ffn: usize,
+        p: usize,
+        layers: usize,
+        stem: bool,
+    ) -> Layout {
+        Layout::full(kind, v, ffn, p, layers, 4, stem)
     }
     pub(crate) fn full(
         kind: Kind,
@@ -35,6 +49,7 @@ impl Layout {
         p: usize,
         layers: usize,
         heads: usize,
+        stem: bool,
     ) -> Layout {
         let (h, layers) = (64usize, layers);
         let mut offs: Vec<(usize, usize)> = Vec::new();
@@ -86,6 +101,9 @@ impl Layout {
             // chain-rule channel head: G conditions on R, B on R and G
             push(256 * h, &mut offs, &mut cur); // condition_r
             push(256 * h, &mut offs, &mut cur); // condition_g
+            if stem {
+                push(3 * STEM_K, &mut offs, &mut cur); // stem dw taps (identity init)
+            }
         }
         Layout {
             kind,
@@ -94,9 +112,15 @@ impl Layout {
             h,
             heads,
             layers,
+            stem: stem && kind == Kind::Rgb,
             offs,
             total: cur,
         }
+    }
+    /// `PIXEL_STEM=dw4` (exact literal, promote-only) arms the RGB depthwise
+    /// stem; every other value — including unset — is the baseline model.
+    pub(crate) fn stem_enabled() -> bool {
+        std::env::var("PIXEL_STEM").as_deref() == Ok("dw4")
     }
     pub(crate) fn s(&self, i: usize) -> (usize, usize) {
         self.offs[i]
@@ -134,6 +158,15 @@ pub(crate) fn init_params(layout: &Layout, rng: &mut Rng) -> Vec<f32> {
         }
         // final ln bias
         else {
+            if layout.stem && i + 1 == layout.offs.len() {
+                // stem dw taps: identity kernel [0, 0, 0, 1] per channel — the
+                // arm boots at the baseline model and learns local mixing
+                // (the ShortConv zero-init convention, hand-rolled)
+                for c in 0..3 {
+                    params[start + c * STEM_K + (STEM_K - 1)] = 1.0;
+                }
+                continue;
+            }
             let bi = i - 3;
             if bi < layers * 12 {
                 match bi % 12 {
@@ -190,12 +223,39 @@ pub(crate) struct Cache {
     pub(crate) bh: Vec<f32>,
     pub(crate) rsel: Vec<u8>,
     pub(crate) gsel: Vec<u8>,
+    /// RGB + stem only: the depthwise-conv output that fed the embedding GEMM
+    /// (its gradient source in backward; empty when the stem is off)
+    pub(crate) cx3: Vec<f32>,
 }
 
 pub(crate) struct Fwd {
     pub(crate) lg3: [Vec<f32>; 3],
     pub(crate) lg1: Vec<f32>,
     pub(crate) cache: Cache,
+}
+
+/// Causal per-channel depthwise conv over the packed [m, 3] byte stream
+/// (row-major r,g,b triples; row r's pixel index within its sequence is
+/// `r % t`). Tap `j` (oldest→newest) reads the pixel `STEM_K-1-j` positions
+/// back; positions before the sequence start contribute nothing (zero left
+/// pad — the exact +0 is skipped, finite taps make that bit-neutral).
+/// Ascending (row, channel, tap) folds — pinned order. Identity-init taps
+/// (`[0,0,0,1]` per channel) make the stem the baseline model at init.
+fn stem_conv(l: &Layout, p: &[f32], x3: &[f32], m: usize, t: usize, out: &mut [f32]) {
+    let dwi = l.off(l.offs.len() - 1);
+    for r in 0..m {
+        let back = r % t;
+        for c in 0..3 {
+            let mut acc = 0.0f32;
+            for j in 0..STEM_K {
+                let age = STEM_K - 1 - j;
+                if age <= back {
+                    acc += p[dwi + c * STEM_K + j] * x3[(r - age) * 3 + c];
+                }
+            }
+            out[r * 3 + c] = acc;
+        }
+    }
 }
 
 pub(crate) fn forward(
@@ -215,9 +275,17 @@ pub(crate) fn forward(
     let (emb_w, emb_b) = l.s(0);
     let (pos_i, _) = l.s(2);
     let mut x0 = vec![0.0f32; m * h];
+    let mut cx3_cache: Vec<f32> = Vec::new();
     match l.kind {
         Kind::Rgb => {
-            gemm_nt(&x3[..m * 3], &p[emb_w..emb_w + h * 3], m, 3, h, &mut x0, th);
+            if l.stem {
+                let mut cx = vec![0.0f32; m * 3];
+                stem_conv(l, p, x3, m, t, &mut cx);
+                gemm_nt(&cx, &p[emb_w..emb_w + h * 3], m, 3, h, &mut x0, th);
+                cx3_cache = cx;
+            } else {
+                gemm_nt(&x3[..m * 3], &p[emb_w..emb_w + h * 3], m, 3, h, &mut x0, th);
+            }
             bias_rows(&mut x0, h, &p[emb_b..emb_b + h]);
         }
         Kind::Token => {
@@ -403,6 +471,7 @@ pub(crate) fn forward(
             bh,
             rsel,
             gsel,
+            cx3: cx3_cache,
         },
     }
 }
@@ -820,7 +889,28 @@ pub(crate) fn backward(
     let emb_b = l.off(1);
     match l.kind {
         Kind::Rgb => {
-            gemm_ata(&dx, x3, m, h, 3, &mut g[emb_w..emb_w + h * 3], th);
+            if l.stem {
+                // the embedding GEMM read the conv output: d(emb_w) = dxᵀ·cx3,
+                // d(conv out) = dx·emb_wᵀ, then the taps take it from there
+                gemm_ata(&dx, &cache.cx3, m, h, 3, &mut g[emb_w..emb_w + h * 3], th);
+                let mut dinp = vec![0.0f32; m * 3];
+                gemm_nt(&dx, &p[emb_w..emb_w + h * 3], m, h, 3, &mut dinp, th);
+                let dwi = l.off(l.offs.len() - 1);
+                for r in 0..m {
+                    let back = r % t;
+                    for c in 0..3 {
+                        let g_out = dinp[r * 3 + c];
+                        for j in 0..STEM_K {
+                            let age = STEM_K - 1 - j;
+                            if age <= back {
+                                g[dwi + c * STEM_K + j] += g_out * x3[(r - age) * 3 + c];
+                            }
+                        }
+                    }
+                }
+            } else {
+                gemm_ata(&dx, x3, m, h, 3, &mut g[emb_w..emb_w + h * 3], th);
+            }
             let db = colsum(&dx, m, h);
             g[emb_b..emb_b + h].copy_from_slice(&db);
         }

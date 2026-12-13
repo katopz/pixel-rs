@@ -14,6 +14,9 @@
 //!       PIXEL_GEMM=metal        macOS + `--features metal`: dense GEMMs (>= 2^20 MACs) via MPS
 //!       PIXEL_EVAL=full         upstream-shaped greedy eval (one full re-forward per token)
 //!       PIXEL_PHASES=1          print the fwd/ce/bwd/adamw CPU-time split
+//!       PIXEL_STEM=dw4          RGB only: k=4 per-channel causal depthwise stem over the
+//!                               packed byte stream, identity-init taps, before the 3×h
+//!                               embedding (issue 1329 row 3 arm; +12 RGB params → 150540)
 use std::env;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -294,7 +297,10 @@ fn run_mode(
 fn matched_widths(bpe_vocab: usize) -> (usize, usize) {
     let count = |kind: Kind, v: usize, w: usize| {
         let pmax = if kind == Kind::Rgb { 16 } else { 48 };
-        Layout::new(kind, v, w, pmax).total as i64
+        // the width solve pins the UPSTREAM RGB budget (stem off): Byte/BPE
+        // must stay byte-identical controls, and RGB is not a spread extremum,
+        // so the stem's +12 params ride disclosed instead of re-solving
+        Layout::new(kind, v, w, pmax, false).total as i64
     };
     let target = count(Kind::Rgb, 0, 128);
     let bracket = |v: usize| {
@@ -405,22 +411,33 @@ fn main() {
     );
 
     let (w_byte, w_bpe) = matched_widths(vocab);
+    let stem_on = Layout::stem_enabled();
     let specs: Vec<(String, Layout)> = vec![
-        ("RGB".to_string(), Layout::new(Kind::Rgb, 0, 128, 16)),
+        (
+            "RGB".to_string(),
+            Layout::new(Kind::Rgb, 0, 128, 16, stem_on),
+        ),
         (
             "Byte".to_string(),
-            Layout::new(Kind::Token, 256, w_byte, 48),
+            Layout::new(Kind::Token, 256, w_byte, 48, stem_on),
         ),
         (
             "BPE".to_string(),
-            Layout::new(Kind::Token, vocab, w_bpe, 48),
+            Layout::new(Kind::Token, vocab, w_bpe, 48, stem_on),
         ),
     ];
-    // structural gate: parameter counts must match the paper exactly
+    // structural gate: parameter counts must match the paper exactly (the
+    // stem arm carries its own count: the 12 identity-init taps)
     for (name, l) in &specs {
         // upstream @ 9c9b829 conditional_rgb_comparison.json (vocab 323)
         let expected = match name.as_str() {
-            "RGB" => 150528,
+            "RGB" => {
+                if l.stem {
+                    150528 + 3 * STEM_K
+                } else {
+                    150528
+                }
+            }
             "Byte" => 150644,
             _ => 258 * w_bpe + 129 * l.v + 36608,
         };

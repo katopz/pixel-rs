@@ -18,6 +18,25 @@ R, G and B channels of one pixel.
 > riir-ai Proposal 067 Part C). Measurement-only work (bench scripts, results, charts) may still
 > land; model code and training semantics are frozen.
 
+## Upstream tracking
+
+The port is FROZEN (banner above): upstream moves do not auto-propagate. The
+housekeeping lane compares the pin against the live upstream HEAD
+(`git ls-remote <upstream-url> HEAD`); on drift, verify the delta through the
+engine extraction lane (riir-ai Proposal 067 Part C; runtime twin
+`riir-infer-bytepatch`) — never edit this port to chase upstream.
+
+- upstream-url: https://github.com/Summer110622/Pixel
+- upstream-pin: `9c9b829eb6038a87214d5cbe49c6b611c8af6744` — the upstream commit
+  the port reproduces (includes PR #4's chain-rule head)
+- upstream-checked: `9c9b829eb6038a87214d5cbe49c6b611c8af6744` on 2026-12-19 —
+  no drift (pin == live HEAD)
+- port-freeze: `6a8ae41` (banner `6d4ed8c`) — model code + training semantics
+  frozen; bench/measurement commits may still land
+- derived consumers: `riir-infer` → `riir-infer-bytepatch` (bit-parity goldens
+  recorded at this freeze) · `riir-train` → the byte-patch trainer (via the
+  runtime crate) · riir-ai benches 1313/1314/1315 (the measurement records)
+
 ## What it does
 
 Like upstream, it trains three parameter-matched causal Transformers on the same 448 synthetic
